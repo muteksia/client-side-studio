@@ -287,7 +287,7 @@
     >
       {#each visibleModules as module, index (module.id)}
         <li
-          class="relative flex h-8 items-center gap-2 px-2 {dragId === module.id
+          class="relative flex h-8 items-center gap-2 pl-1 {dragId === module.id
             ? 'z-10 bg-[#33333a]'
             : 'transition-transform duration-150'}"
           style="transform: translateY({rowOffset(index)}px)"
