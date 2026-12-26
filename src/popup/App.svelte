@@ -1,21 +1,16 @@
 <script lang="ts">
   import iconSearchPng from "../assets/icon-search.png";
-
-  type Folder = {
-    id: string;
-    name: string;
-    path: string;
-    active: boolean;
-    handle: FileSystemDirectoryHandle;
-  };
+  import { deleteHandle, getHandle, saveHandle } from "../lib/handle_store";
+  import type ModuleManifest from "../lib/module_manifest";
+  import type ModuleMeta from "../lib/module_meta";
+  import { onMount } from "svelte";
 
   // Must match the row height class (h-8 = 32px)
   const ROW_HEIGHT = 32;
 
-  let folders = $state<Folder[]>([]);
+  let modules = $state<ModuleMeta[]>([]);
   let query = $state("");
   let addError = $state("");
-  let copiedId = $state<string | null>(null);
 
   // Drag state
   let dragId = $state<string | null>(null);
@@ -25,20 +20,27 @@
   let dragTargetIndex = $state(0);
 
   // Derived values
-  const activeCount = $derived(folders.filter((f) => f.active).length);
+  const activeCount = $derived(
+    modules.filter((module) => module.active).length,
+  );
 
-  const visibleFolders = $derived(
-    folders.filter((f) =>
-      f.name.toLowerCase().includes(query.trim().toLowerCase()),
+  const visibleModules = $derived(
+    modules.filter((module) =>
+      module.name.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   );
 
-  // Open a folder picker, validate the folder, and add it to the list
-  async function addFolder() {
+  // Save modules
+  async function saveModules() {
+    await chrome.storage.local.set({ saved_modules: $state.snapshot(modules) });
+  }
+
+  // Open a module module picker, validate the module module, and add it to the list
+  async function addModuleFromFolder() {
     addError = "";
 
     if (!("showDirectoryPicker" in window)) {
-      addError = "This browser does not support folder selection.";
+      addError = "This browser does not support module selection.";
       return;
     }
 
@@ -48,62 +50,63 @@
     } catch (err) {
       // User cancelled the picker, nothing to report
       if (err instanceof DOMException && err.name === "AbortError") return;
-      addError = "Failed to open folder.";
+      addError = "Failed to open module.";
       return;
     }
 
-    // Folder must contain manifest.json at its root
+    // Module module must contain manifest.json at its root
+    let moduleName: string;
     try {
-      await handle.getFileHandle("manifest.json");
+      const manifestJsonFileHandle =
+        await handle.getFileHandle("manifest.json");
+      const manifestJsonFile = await manifestJsonFileHandle.getFile();
+      const manifestJson: ModuleManifest = JSON.parse(
+        await manifestJsonFile.text(),
+      );
+      moduleName = manifestJson.name;
     } catch {
       addError = `"${handle.name}" does not contain manifest.json.`;
       return;
     }
 
-    // Reject folders already in the list
-    for (const folder of folders) {
-      if (await folder.handle.isSameEntry(handle)) {
-        addError = "This folder is already in the list.";
+    // Reject module folders already in the list
+    for (const module of modules) {
+      const existing = await getHandle(module.id);
+      if (existing && (await existing.isSameEntry(handle))) {
+        addError = "This module is already in the list.";
         return;
       }
     }
 
-    folders = [
-      ...folders,
+    const id = crypto.randomUUID();
+    await saveHandle(id, handle);
+
+    modules = [
+      ...modules,
       {
-        id: crypto.randomUUID(),
-        name: handle.name,
-        // Browsers do not expose absolute paths, so the folder name is used
-        path: handle.name,
+        id: id,
+        name: moduleName,
         active: false,
-        handle,
       },
     ];
+
+    await saveModules();
   }
 
-  // Remove a folder by id
-  function removeFolder(id: string) {
-    folders = folders.filter((f) => f.id !== id);
+  // Remove a module by id
+  async function removeModule(id: string) {
+    await deleteHandle(id);
+    modules = modules.filter((module) => module.id !== id);
+    await saveModules();
   }
 
-  // Toggle active state of a folder
-  function toggleActive(id: string) {
-    folders = folders.map((f) =>
-      f.id === id ? { ...f, active: !f.active } : f,
+  // Toggle active state of a module
+  async function toggleActive(id: string) {
+    modules = modules.map((module) =>
+      module.id === id ? { ...module, active: !module.active } : module,
     );
-  }
 
-  // Copy the folder path to clipboard and show a short confirmation
-  async function copyPath(folder: Folder) {
-    try {
-      await navigator.clipboard.writeText(folder.path);
-      copiedId = folder.id;
-      setTimeout(() => {
-        if (copiedId === folder.id) copiedId = null;
-      }, 1500);
-    } catch {
-      addError = "Failed to copy path.";
-    }
+    await saveModules();
   }
 
   // Svelte attachment: scroll the inner text left on hover when it overflows
@@ -157,7 +160,7 @@
     dragId = id;
     dragStartY = e.clientY;
     dragOffset = 0;
-    dragStartIndex = folders.findIndex((f) => f.id === id);
+    dragStartIndex = modules.findIndex((module) => module.id === id);
     dragTargetIndex = dragStartIndex;
   }
 
@@ -170,19 +173,21 @@
     const steps = Math.round(dragOffset / ROW_HEIGHT);
     dragTargetIndex = Math.min(
       Math.max(dragStartIndex + steps, 0),
-      folders.length - 1,
+      modules.length - 1,
     );
   }
 
   // Commit the new order and reset drag state
-  function onDragEnd() {
+  async function onDragEnd() {
     if (!dragId) return;
 
     if (dragTargetIndex !== dragStartIndex) {
-      const next = [...folders];
+      const next = [...modules];
       const [moved] = next.splice(dragStartIndex, 1);
       next.splice(dragTargetIndex, 0, moved);
-      folders = next;
+      modules = next;
+
+      await saveModules();
     }
 
     dragId = null;
@@ -202,6 +207,35 @@
 
     return 0;
   }
+
+  async function getModuleHandle(
+    id: string,
+  ): Promise<FileSystemDirectoryHandle | null> {
+    const handle = await getHandle(id);
+    if (!handle) return null;
+
+    const opts = { mode: "readwrite" as const };
+    if ((await handle.queryPermission(opts)) === "granted") {
+      return handle as FileSystemDirectoryHandle;
+    }
+    // requestPermission just success if called from user click.
+    if ((await handle.requestPermission(opts)) === "granted") {
+      return handle as FileSystemDirectoryHandle;
+    }
+    return null;
+  }
+
+  onMount(async () => {
+    const { saved_modules } = (await chrome.storage.local.get(
+      "saved_modules",
+    )) as {
+      saved_modules?: ModuleMeta[];
+    };
+
+    if (Array.isArray(saved_modules)) {
+      modules = saved_modules;
+    }
+  });
 </script>
 
 <main
@@ -209,11 +243,11 @@
 >
   <!-- Header: title and add button -->
   <header class="flex items-center justify-between px-4 py-3">
-    <h1 class="text-sm font-medium leading-none">Folders</h1>
+    <h1 class="text-sm font-medium leading-none">Modules</h1>
     <button
       class="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded border border-[#4d4b56] text-white hover:bg-[#33333a] hover:cursor-pointer"
-      aria-label="Add folder"
-      onclick={addFolder}
+      aria-label="Add module"
+      onclick={addModuleFromFolder}
     >
       <svg
         class="h-3.5 w-3.5 fill-none stroke-current stroke-2"
@@ -241,19 +275,19 @@
       <img src={iconSearchPng} alt="" class="h-3.5 w-3.5 shrink-0" />
       <input
         type="text"
-        placeholder="Search folders..."
+        placeholder="Search modules..."
         bind:value={query}
         class="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-[#9a999e] focus:outline-none"
       />
     </label>
 
-    <!-- Folder list -->
+    <!-- Module list -->
     <ul
       class="min-h-0 flex-1 overflow-y-auto rounded-md border border-[#4d4b56] p-1"
     >
-      {#each visibleFolders as folder, index (folder.id)}
+      {#each visibleModules as module, index (module.id)}
         <li
-          class="relative flex h-8 items-center gap-2 px-2 {dragId === folder.id
+          class="relative flex h-8 items-center gap-2 px-2 {dragId === module.id
             ? 'z-10 bg-[#33333a]'
             : 'transition-transform duration-150'}"
           style="transform: translateY({rowOffset(index)}px)"
@@ -263,8 +297,8 @@
             class="flex h-5 w-4 shrink-0 cursor-grab touch-none items-center justify-center text-[#9a999e] active:cursor-grabbing"
             role="button"
             tabindex="-1"
-            aria-label="Drag folder"
-            onpointerdown={(e) => onDragStart(e, folder.id)}
+            aria-label="Drag module"
+            onpointerdown={(e) => onDragStart(e, module.id)}
             onpointermove={onDragMove}
             onpointerup={onDragEnd}
             onpointercancel={onDragEnd}
@@ -285,11 +319,11 @@
           >
             <input
               type="checkbox"
-              checked={folder.active}
-              onchange={() => toggleActive(folder.id)}
+              checked={module.active}
+              onchange={() => toggleActive(module.id)}
               class="sr-only"
             />
-            {#if folder.active}
+            {#if module.active}
               <svg
                 class="h-2.5 w-2.5 fill-none stroke-current stroke-2 text-[#bcbdc2]"
                 viewBox="0 0 24 24"
@@ -302,7 +336,7 @@
             {/if}
           </label>
 
-          <!-- Folder icon -->
+          <!-- Module icon -->
           <svg
             class="h-4 w-4 shrink-0 fill-[#c0c0c5]"
             viewBox="0 0 1024 1024"
@@ -316,30 +350,23 @@
             />
           </svg>
 
-          <!-- Path: hover to scroll, click to copy -->
-          <button
-            type="button"
+          <!-- Name: hover to scroll -->
+          <div
             {@attach marquee}
-            onclick={() => copyPath(folder)}
-            title="Click to copy path"
-            class="min-w-0 flex-1 overflow-hidden text-left text-xs {folder.active
+            class="min-w-0 flex-1 overflow-hidden text-left text-xs {module.active
               ? 'text-white'
               : 'text-[#9a999e] line-through'}"
           >
-            <span
-              class="inline-block whitespace-nowrap {copiedId === folder.id
-                ? 'text-[#bcbdc2]'
-                : ''}"
-            >
-              {copiedId === folder.id ? "Copied!" : folder.path}
+            <span class="inline-block whitespace-nowrap">
+              {module.name}
             </span>
-          </button>
+          </div>
 
           <!-- Remove button -->
           <button
             class="flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] border border-[#673e42] bg-[#4c2f2f] text-[#dd7c7c] hover:bg-[#5a3838] hover:cursor-pointer"
-            aria-label="Remove folder"
-            onclick={() => removeFolder(folder.id)}
+            aria-label="Remove module"
+            onclick={() => removeModule(module.id)}
           >
             <svg
               class="h-2.5 w-2.5 fill-none stroke-current stroke-2"
@@ -353,16 +380,16 @@
         </li>
       {:else}
         <li class="flex h-8 items-center justify-center text-xs text-[#9a999e]">
-          {folders.length === 0 ? "No folders yet" : "No folders found"}
+          {modules.length === 0 ? "No modules yet" : "No modules found"}
         </li>
       {/each}
     </ul>
   </section>
 
-  <!-- Footer: folder count summary -->
+  <!-- Footer: module count summary -->
   <footer class="px-4 py-3">
     <p class="text-[11px] text-[#9a999e]">
-      Total folders: {folders.length} ({activeCount} active)
+      Total modules: {modules.length} ({activeCount} active)
     </p>
   </footer>
 </main>
