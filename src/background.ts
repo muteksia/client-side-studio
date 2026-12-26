@@ -1,24 +1,27 @@
+import type SavedData from "./lib/saveddata";
+
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== "complete" || !tab.url) return;
 
-  const { savedData } = await chrome.storage.local.get("savedData");
-  if (!savedData || !savedData.url) return;
-  if (!tab.url.startsWith(savedData.url)) return;
+  const { savedData } = (await chrome.storage.local.get("savedData")) as {
+    savedData?: SavedData;
+  };
+  if (!savedData?.url || !tab.url.startsWith(savedData.url)) return;
 
   if (savedData.css) {
     await chrome.scripting.insertCSS({
       target: { tabId },
-      css: savedData.css
+      css: savedData.css,
     });
   }
 
   if (savedData.html) {
     await chrome.scripting.executeScript({
       target: { tabId },
-      func: (html) => {
+      func: (html: string) => {
         document.body.innerHTML += html;
       },
-      args: [savedData.html]
+      args: [savedData.html],
     });
   }
 
@@ -26,10 +29,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     try {
       await chrome.userScripts.execute({
         target: { tabId },
-        js: [{ code: savedData.js }]
+        js: [{ code: savedData.js }],
       });
     } catch (err) {
-      console.error("[Client Side Studio] Failed to execute the javascript:", err);
+      console.error("[Client Side Studio] Failed to run JS:", err);
     }
   }
 });
