@@ -6,7 +6,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const { savedData } = (await chrome.storage.local.get("savedData")) as {
     savedData?: SavedData;
   };
-  if (!savedData?.url || !tab.url.startsWith(savedData.url)) return;
+  if (!savedData?.url || !tab.url.match(savedData.url)) return;
 
   if (savedData.css) {
     await chrome.scripting.insertCSS({
