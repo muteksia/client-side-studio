@@ -4,7 +4,7 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
     "target": "es2023",
     "module": "esnext",
-    "types": ["svelte", "vite/client", "chrome"],
+    "types": ["svelte", "vite/client", "chrome", "wicg-file-system-access"],
     "allowArbitraryExtensions": true,
     "noEmit": true,
     /**
